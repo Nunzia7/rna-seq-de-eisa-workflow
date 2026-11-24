@@ -1,6 +1,6 @@
 # RNA-seq differential expression and exon-intron workflow
 
-This repository is a Slurm workflow for paired-end RNA-seq: STAR alignment, HTSeq gene counts, QC/PCA, DESeq2 contrasts, and eisaR exon–intron analysis. It is adapted from an eight-group experiment with three replicates per group. The example manifest contains invented sample IDs and no sequence data.
+This repository is a Slurm workflow for paired-end RNA-seq: STAR alignment, HTSeq gene counts, QC/PCA, DESeq2 contrasts, and eisaR exon–intron analysis. It supports an eight-group design with three replicates per group. The example manifest contains invented sample IDs and no sequence data.
 
 ## Layout and input
 
@@ -13,7 +13,7 @@ This repository is a Slurm workflow for paired-end RNA-seq: STAR alignment, HTSe
 
 | Script | Purpose and output |
 | --- | --- |
-| `scripts/build_star_index.sbatch` | Builds a STAR genome index from `GENOME_FASTA` and `GTF_FILE` in the new `STAR_INDEX_DIR`. Run once per reference setup; `STAR_SJDB_OVERHANG=58` matches exp2's 59-base reads. |
+| `scripts/build_star_index.sbatch` | Builds a STAR genome index from `GENOME_FASTA` and `GTF_FILE` in the new `STAR_INDEX_DIR`. Run once per reference setup; set `STAR_SJDB_OVERHANG` to read length minus one. |
 | `scripts/align_and_count.sbatch` | Merges FASTQ lanes for each selected sample, aligns paired reads with STAR, sorts and indexes the BAM, then counts genes with HTSeq. Writes to `data/<Sample>/`; requires `FASTQ_DIR`, `SAMPLE_GLOB`, `STAR_INDEX_DIR`, `GTF_FILE`, and `HTSEQ_STRANDED`. |
 | `scripts/run_analysis.sbatch` | Slurm launcher for QC or either DESeq2 script. Select the analysis with `ANALYSIS_STEP=qc`, `deseq2_within`, or `deseq2_vs_wt`. |
 | `scripts/qc_pca.Rmd` | Imports HTSeq counts and STAR logs, calculates sample QC and normalized counts, and creates PCA plots. Writes the rendered report and files in `qc_pca/`. |
@@ -47,14 +47,6 @@ Submit each dependent step after the preceding job finishes successfully. `SAMPL
 
 The DESeq2 scripts run DM1 versus CTRL within each condition and six groups versus WT_CTRL. These pairwise tests do not test a condition-by-treatment interaction. Enrichr calls are disabled by default because enabling them transmits gene lists externally.
 
-All QC and DESeq2 count matrices exclude HTSeq diagnostic rows beginning with `__`. The original analysis scripts did not exclude these rows, so existing DESeq2 output from that workspace must be re-evaluated before use; this repository contains the corrected import logic only.
+All QC and DESeq2 count matrices exclude HTSeq diagnostic rows beginning with `__`, which are not gene counts.
 
 eisaR groups exons by gene **before** counting, avoiding multi-exon double counting. It derives intronic counts as gene-body minus exon counts, reports negative differences, and uses `runEISA(modelSamples=TRUE, geneSelection="filterByExpr", statFramework="QLF", effects="predFC", sizeFactor="exon")`. It uses `GenomicAlignments::summarizeOverlaps` on existing BAMs rather than `QuasR::qCount`. Results are written to a fresh `eisaR_gene_counts/` directory; the script stops if that directory already exists.
-
-## Relation to the original exp2 run
-
-This is a revised workflow, not an exact archive of the commands that produced the existing exp2 results. The original STAR index was built with `--sjdbOverhang 58`, matching the observed 59-base reads; the example config now uses the same value. Original HTSeq counting used sorted SAM and `-s reverse`; this workflow uses sorted BAM and a configurable `HTSEQ_STRANDED`. Original QC and DESeq2 imports included HTSeq `__` diagnostic rows, while this workflow removes them, which can change normalization and differential-expression results. Enrichr is off by default. The eisaR counting and model settings match the selected exp2 analysis when run with the same BAMs, GTF, and software versions. This revised workflow has not been run end to end.
-
-## Checks and data handling
-
-Before a full run, use `bash -n scripts/*.sbatch` and parse the `.R` files with `Rscript -e "parse(file='scripts/eisar_gene_counts.R')"`. Verify the sample manifest, BAM indices, STAR `Log.final.out`, and count files. Store software versions with each analysis using `sessionInfo()` or your environment manager. The `.gitignore` excludes real manifests, sequencing data, output directories, and logs. Review `git status` before every commit; ignored files are not a substitute for checking what enters Git history.
