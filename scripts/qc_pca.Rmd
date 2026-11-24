@@ -1,0 +1,624 @@
+---
+title: "RNA-seq QC e PCA"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+date: "`r Sys.Date()`"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 9, fig.height = 6)
+
+library(DESeq2)
+library(tidyverse)
+library(pheatmap)
+library(RColorBrewer)
+library(ggrepel)
+
+set.seed(1234)
+```
+
+
+# Prepare metadata and output directories
+
+```{r paths-and-metadata}
+project_dir <- normalizePath(Sys.getenv("RNASEQ_PROJECT_DIR", unset = "."), mustWork = TRUE)
+out_dir <- file.path(project_dir, "qc_pca")
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+input_table <- read.table(
+  file.path(project_dir, "samples.csv"),
+  header = TRUE,
+  sep = ";",
+  stringsAsFactors = FALSE,
+  strip.white = TRUE,
+  fileEncoding = "UTF-8-BOM",
+  check.names = FALSE
+)
+colnames(input_table) <- gsub("^\\ufeff", "", colnames(input_table))
+
+input_table <- input_table %>%
+  mutate(
+    Sample = trimws(Sample),
+    Condition = factor(trimws(Condition)),
+    Treatment = factor(trimws(Treatment)),
+    Group = factor(paste(Condition, Treatment, sep = "_"))
+  )
+
+if ("Batch" %in% names(input_table)) {
+  input_table$Batch <- factor(trimws(as.character(input_table$Batch)))
+}
+
+choose_deseq2_design <- function(sample_table, base_design, batch_design) {
+  if (!("Batch" %in% colnames(sample_table)) || nlevels(droplevels(sample_table$Batch)) < 2) {
+    return(base_design)
+  }
+  design_matrix <- model.matrix(batch_design, data = sample_table)
+  if (qr(design_matrix)$rank < ncol(design_matrix)) {
+    warning("Batch cannot be estimated because it is confounded with the biological design; using ", deparse(base_design), ".")
+    return(base_design)
+  }
+  batch_design
+}
+
+batch_correct_vst_assay <- function(vst_assay, sample_table, preserve_formula) {
+  if (!("Batch" %in% colnames(sample_table)) || nlevels(droplevels(sample_table$Batch)) < 2) {
+    return(vst_assay)
+  }
+  batch_matrix <- model.matrix(~ Batch, data = sample_table)[, -1, drop = FALSE]
+  preserve_matrix <- model.matrix(preserve_formula, data = sample_table)
+  design_matrix <- cbind(preserve_matrix, batch_matrix)
+  if (ncol(batch_matrix) == 0 || qr(design_matrix)$rank < ncol(design_matrix)) {
+    warning("Cannot remove the batch effect from the VST matrix because the model is not full rank.")
+    return(vst_assay)
+  }
+  fit <- lm.fit(design_matrix, t(vst_assay))
+  batch_coef_idx <- (ncol(preserve_matrix) + 1):ncol(design_matrix)
+  batch_effect <- batch_matrix %*% fit$coefficients[batch_coef_idx, , drop = FALSE]
+  t(t(vst_assay) - batch_effect)
+}
+
+input_table
+```
+
+# Import HTSeq gene counts
+
+```{r import-counts}
+read_count_file <- function(sample_id) {
+  count_file <- file.path(project_dir, "data", sample_id, paste0(sample_id, "_counts.txt"))
+  if (!file.exists(count_file)) {
+    stop("Count file not found: ", count_file)
+  }
+  read.table(
+    count_file,
+    header = FALSE,
+    sep = "\t",
+    col.names = c("gene", sample_id),
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+}
+
+count_list <- lapply(input_table$Sample, read_count_file)
+
+gene_ids_identical <- all(vapply(count_list, function(x) identical(x$gene, count_list[[1]]$gene), logical(1)))
+if (!gene_ids_identical) {
+  stop("Gene IDs are not in the same order across count files.")
+}
+
+count_matrix <- count_list %>%
+  reduce(full_join, by = "gene") %>%
+  column_to_rownames("gene") %>%
+  as.matrix()
+
+storage.mode(count_matrix) <- "integer"
+# Keep only gene rows; HTSeq's __* rows summarize unassigned reads.
+count_matrix <- count_matrix[!startsWith(rownames(count_matrix), "__"), , drop = FALSE]
+count_matrix <- count_matrix[, input_table$Sample]
+
+write.csv(count_matrix, file.path(out_dir, "raw_count_matrix.csv"))
+
+dim(count_matrix)
+head(count_matrix[, 1:4])
+```
+
+# Count-based QC
+
+```{r count-qc}
+count_qc <- tibble(
+  Sample = colnames(count_matrix),
+  total_assigned_counts = colSums(count_matrix),
+  detected_genes_count_gt0 = colSums(count_matrix > 0),
+  detected_genes_count_ge10 = colSums(count_matrix >= 10)
+) %>%
+  left_join(input_table, by = "Sample")
+
+write.csv(count_qc, file.path(out_dir, "count_qc_metrics.csv"), row.names = FALSE)
+count_qc
+```
+
+```{r count-qc-plots}
+p_counts <- count_qc %>%
+  pivot_longer(
+    cols = c(total_assigned_counts, detected_genes_count_gt0, detected_genes_count_ge10),
+    names_to = "metric",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = Sample, y = value, fill = Condition)) +
+  geom_col() +
+  facet_wrap(~ metric, scales = "free_y", ncol = 1) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+p_counts
+ggsave(file.path(out_dir, "count_qc_metrics.png"), p_counts, width = 12, height = 9, dpi = 300)
+```
+
+# STAR mapping QC
+
+```{r star-qc}
+parse_star_log <- function(sample_id) {
+  log_file <- file.path(project_dir, "data", sample_id, paste0(sample_id, "_Log.final.out"))
+  if (!file.exists(log_file)) {
+    stop("STAR Log.final.out not found: ", log_file)
+  }
+  raw <- readLines(log_file)
+  parsed <- strsplit(raw[grepl("\\|", raw)], "\\|")
+  keys <- trimws(vapply(parsed, `[`, character(1), 1))
+  values <- trimws(vapply(parsed, `[`, character(1), 2))
+  names(values) <- keys
+
+  clean_number <- function(x) as.numeric(gsub("%", "", x))
+
+  tibble(
+    Sample = sample_id,
+    input_reads = clean_number(values[["Number of input reads"]]),
+    uniquely_mapped_reads = clean_number(values[["Uniquely mapped reads number"]]),
+    uniquely_mapped_pct = clean_number(values[["Uniquely mapped reads %"]]),
+    multi_mapped_pct = clean_number(values[["% of reads mapped to multiple loci"]]),
+    too_many_loci_pct = clean_number(values[["% of reads mapped to too many loci"]]),
+    unmapped_too_short_pct = clean_number(values[["% of reads unmapped: too short"]]),
+    unmapped_other_pct = clean_number(values[["% of reads unmapped: other"]]),
+    mismatch_rate_pct = clean_number(values[["Mismatch rate per base, %"]])
+  )
+}
+
+star_qc <- map_dfr(input_table$Sample, parse_star_log) %>%
+  left_join(input_table, by = "Sample") %>%
+  arrange(Treatment, Condition, Sample)
+
+write.csv(star_qc, file.path(out_dir, "star_qc_metrics.csv"), row.names = FALSE)
+star_qc
+```
+
+```{r star-qc-plots}
+p_star <- star_qc %>%
+  select(Sample, Treatment, Condition, uniquely_mapped_pct, multi_mapped_pct, unmapped_too_short_pct, unmapped_other_pct, mismatch_rate_pct) %>%
+  pivot_longer(
+    cols = c(uniquely_mapped_pct, multi_mapped_pct, unmapped_too_short_pct, unmapped_other_pct, mismatch_rate_pct),
+    names_to = "metric",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = Sample, y = value, fill = Treatment)) +
+  geom_col() +
+  facet_wrap(~ metric, scales = "free_y", ncol = 1) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "QC mapping STAR", x = NULL, y = "%")
+
+p_star
+ggsave(file.path(out_dir, "star_qc_metrics.png"), p_star, width = 12, height = 10, dpi = 300)
+```
+
+# DESeq2 normalization
+
+```{r deseq-normalization}
+sample_table <- input_table %>% as.data.frame()
+rownames(sample_table) <- sample_table$Sample
+#sample_table$Batch <- relevel(factor(sample_table$Batch), ref = "batch_1")
+
+design_formula <- choose_deseq2_design(
+  sample_table,
+  base_design = ~ Treatment + Condition,
+  #batch_design = ~ Batch + Cell_line + Condition
+)
+
+dds <- DESeqDataSetFromMatrix(
+  countData = count_matrix,
+  colData = sample_table,
+  design = design_formula
+)
+
+# Keep genes with at least 10 counts in at least three samples.
+keep <- rowSums(counts(dds) >= 10) >= 3
+dds <- dds[keep, ]
+
+dds <- estimateSizeFactors(dds)
+vsd <- vst(dds, blind = TRUE)
+
+normalized_counts <- counts(dds, normalized = TRUE)
+write.csv(normalized_counts, file.path(out_dir, "deseq2_normalized_counts_filtered.csv"))
+
+assay_vst <- assay(vsd)
+write.csv(assay_vst, file.path(out_dir, "vst_counts_filtered.csv"))
+
+#assay_vst_batch_corrected <- batch_correct_vst_assay(
+#  assay_vst,
+#  sample_table,
+#  preserve_formula = ~ Cell_line + Condition
+#)
+#write.csv(assay_vst_batch_corrected, file.path(out_dir, "vst_counts_batch_corrected_filtered.csv"))
+
+dds
+```
+
+# PCA within each condition
+
+```{r pca-separate-by-cell-line}
+run_cell_line_pca <- function(cell_line_name) {
+  samples_use <- input_table %>%
+    dplyr::filter(Condition == cell_line_name) %>%
+    pull(Sample)
+
+  if (length(samples_use) < 3) {
+    stop("At least three samples are required for PCA of condition: ", cell_line_name)
+  }
+
+  missing_samples <- setdiff(samples_use, colnames(assay_vst))
+  if (length(missing_samples) > 0) {
+    stop(
+      "These samples are missing from the VST matrix for ", cell_line_name, ": ",
+      paste(missing_samples, collapse = ", ")
+    )
+  }
+
+  #mat_use <- assay_vst_batch_corrected[, samples_use, drop = FALSE]
+  mat_use <- assay_vst[, samples_use, drop = FALSE]
+  pca_use <- prcomp(t(mat_use), center = TRUE, scale. = FALSE)
+  percent_var_use <- round(100 * (pca_use$sdev^2 / sum(pca_use$sdev^2)), 1)
+
+  n_pc <- min(4, ncol(pca_use$x))
+  pca_df <- as.data.frame(pca_use$x[, seq_len(n_pc), drop = FALSE])
+  pca_df$Sample <- rownames(pca_df)
+  pca_df <- pca_df %>%
+    dplyr::relocate(Sample) %>%
+    dplyr::left_join(input_table, by = "Sample")
+
+  if (!all(c("PC1", "PC2", "Sample", "Condition") %in% colnames(pca_df))) {
+    stop("Invalid PCA table for condition: ", cell_line_name)
+  }
+
+  write.csv(
+    pca_df,
+    file.path(out_dir, paste0("pca_coordinates_", cell_line_name, ".csv")),
+    row.names = FALSE
+  )
+
+  p <- ggplot(pca_df, aes(x = PC1, y = PC2, color = Condition, label = Sample)) +
+    geom_point(size = 4) +
+    geom_text_repel(size = 3, max.overlaps = Inf) +
+    theme_bw() +
+    labs(
+      title = paste0("PCA ", cell_line_name),
+      x = paste0("PC1: ", percent_var_use[1], "% variance"),
+      y = paste0("PC2: ", percent_var_use[2], "% variance")
+    )
+
+  ggsave(
+    file.path(out_dir, paste0("pca_", cell_line_name, "_by_condition.png")),
+    p,
+    width = 9,
+    height = 7,
+    dpi = 300
+  )
+
+  list(pca = pca_use, percent_var = percent_var_use, data = pca_df, plot = p)
+}
+
+pca_WT <- run_cell_line_pca("WT")
+pca_RE <- run_cell_line_pca("RE")
+pca_KO <- run_cell_line_pca("KO")
+pca_MUT <- run_cell_line_pca("MUT")
+
+pca_WT$plot
+pca_RE$plot
+pca_KO$plot
+pca_MUT$plot
+
+```
+
+# DESeq2 PCA with `plotPCA()`
+
+```{r deseq2-plotpca-separate-by-cell-line}
+run_deseq2_plotpca <- function(condition) {
+  samples_use <- input_table %>%
+    dplyr::filter(condition == Condition) %>%
+    pull(Sample)
+
+  vsd_use <- vsd[, samples_use]
+  sample_table_use <- input_table %>%
+    dplyr::filter(condition == Condition) %>%
+    droplevels() %>%
+    as.data.frame()
+  rownames(sample_table_use) <- sample_table_use$Sample
+
+  #sample_table_use$Batch <- relevel(factor(sample_table_use$Batch), ref = "batch_1")
+  #assay(vsd_use) <- batch_correct_vst_assay(
+  #  assay(vsd_use),
+  #  sample_table_use,
+  #  preserve_formula = ~ Condition
+  #)
+
+  pca_data <- plotPCA(vsd_use, intgroup = c("Condition", "Treatment"), returnData = TRUE)
+  percent_var <- round(100 * attr(pca_data, "percentVar"))
+  pca_data$Sample <- rownames(pca_data)
+
+  write.csv(
+    pca_data,
+    file.path(out_dir, paste0("deseq2_plotPCA_coordinates_", condition, ".csv")),
+    row.names = FALSE
+  )
+
+  p <- ggplot(pca_data, aes(x = PC1, y = PC2, color = Condition, shape = Treatment, label = Sample)) +
+    geom_point(size = 4) +
+    geom_text_repel(size = 3, max.overlaps = Inf) +
+    coord_fixed() +
+    theme_bw() +
+    labs(
+      title = paste0("DESeq2 plotPCA - ", condition),
+      x = paste0("PC1: ", percent_var[1], "% variance"),
+      y = paste0("PC2: ", percent_var[2], "% variance")
+    )
+
+  ggsave(
+    file.path(out_dir, paste0("deseq2_plotPCA_", condition, "_by_condition.png")),
+    p,
+    width = 9,
+    height = 7,
+    dpi = 300
+  )
+
+  list(data = pca_data, percent_var = percent_var, plot = p)
+}
+
+deseq2_pca_wt <- run_deseq2_plotpca("WT")
+deseq2_pca_ko <- run_deseq2_plotpca("KO")
+deseq2_pca_res <- run_deseq2_plotpca("RE")
+deseq2_pca_mut <- run_deseq2_plotpca("MUT")
+
+
+deseq2_pca_wt$plot
+deseq2_pca_ko$plot
+deseq2_pca_res$plot
+deseq2_pca_mut$plot
+```
+
+```{r pca-all-samples}
+library(dplyr)
+library(ggplot2)
+library(ggrepel)
+
+# Metadata for the 24 samples
+metadata_pca <- as.data.frame(input_table)
+
+stopifnot(
+  all(c("Sample", "Condition", "Treatment") %in% names(metadata_pca)),
+  nrow(metadata_pca) == 24,
+  !anyNA(metadata_pca[, c("Sample", "Condition", "Treatment")]),
+  !anyDuplicated(metadata_pca$Sample)
+)
+
+metadata_pca$Sample <- as.character(metadata_pca$Sample)
+
+missing_samples <- setdiff(metadata_pca$Sample, colnames(assay_vst))
+if (length(missing_samples) > 0) {
+  stop(
+    "Samples missing from the VST matrix: ",
+    paste(missing_samples, collapse = ", ")
+  )
+}
+
+# Gene-by-sample matrix in metadata order
+mat_all <- assay_vst[, metadata_pca$Sample, drop = FALSE]
+
+stopifnot(all(is.finite(mat_all)))
+
+# PCA input: samples in rows and genes in columns
+pca_all <- prcomp(t(mat_all), center = TRUE, scale. = FALSE)
+
+percent_var_all <- 100 * pca_all$sdev^2 / sum(pca_all$sdev^2)
+
+# Coordinates and metadata
+n_pc <- min(4, ncol(pca_all$x))
+pca_all_df <- as.data.frame(pca_all$x[, seq_len(n_pc), drop = FALSE])
+pca_all_df$Sample <- rownames(pca_all_df)
+
+pca_all_df <- pca_all_df %>%
+  relocate(Sample) %>%
+  left_join(metadata_pca, by = "Sample") %>%
+  mutate(
+    Condition = factor(Condition),
+    Treatment = factor(Treatment)
+  )
+
+# Plot: color = condition; shape = control or treatment
+p_all <- ggplot(
+  pca_all_df,
+  aes(x = PC1, y = PC2, color = Condition, shape = Treatment)
+) +
+  geom_point(size = 4) +
+  geom_text_repel(
+    aes(label = Sample),
+    size = 3,
+    max.overlaps = Inf,
+    seed = 42,
+    show.legend = FALSE
+  ) +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "PCA — all 24 samples",
+    x = sprintf("PC1: %.1f%% variance", percent_var_all[1]),
+    y = sprintf("PC2: %.1f%% variance", percent_var_all[2]),
+    color = "Cell line",
+    shape = "Treatment"
+  )
+
+# Save outputs
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+write.csv(
+  pca_all_df,
+  file.path(out_dir, "pca_coordinates_all_samples.csv"),
+  row.names = FALSE
+)
+
+ggsave(
+  file.path(out_dir, "pca_all_samples.png"),
+  plot = p_all,
+  width = 10,
+  height = 8,
+  dpi = 300
+)
+
+ggsave(
+  file.path(out_dir, "pca_all_samples.pdf"),
+  plot = p_all,
+  width = 10,
+  height = 8
+)
+
+p_all
+```
+
+```{r deseq2-plotpca-all-samples}
+library(DESeq2)
+library(ggplot2)
+library(ggrepel)
+
+# Validate samples and metadata
+stopifnot(
+  ncol(vsd) == 24,
+  all(c("Condition", "Treatment") %in% colnames(colData(vsd)))
+)
+
+# Global PCA across all 24 samples
+pca_data_all <- DESeq2::plotPCA(
+  vsd,
+  intgroup = c("Condition", "Treatment"),
+  ntop = 500,
+  returnData = TRUE
+)
+
+percent_var_all <- round(
+  100 * attr(pca_data_all, "percentVar"),
+  1
+)
+
+pca_data_all$Sample <- pca_data_all$name
+
+# Save coordinates
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+write.csv(
+  pca_data_all,
+  file.path(out_dir, "deseq2_plotPCA_coordinates_all_samples.csv"),
+  row.names = FALSE
+)
+
+# Color = condition; shape = control or treatment
+p_deseq2_all <- ggplot(
+  pca_data_all,
+  aes(
+    x = PC1,
+    y = PC2,
+    color = Condition,
+    shape = Treatment,
+    label = Sample
+  )
+) +
+  geom_point(size = 4) +
+  geom_text_repel(
+    size = 3,
+    max.overlaps = Inf,
+    seed = 42,
+    show.legend = FALSE
+  ) +
+  coord_fixed() +
+  theme_bw() +
+  labs(
+    x = paste0("PC1: ", percent_var_all[1], "% variance"),
+    y = paste0("PC2: ", percent_var_all[2], "% variance"),
+    color = "Cell line",
+    shape = "Treatment"
+  )
+
+ggsave(
+  file.path(out_dir, "deseq2_plotPCA_all_samples.png"),
+  plot = p_deseq2_all,
+  width = 10,
+  height = 8,
+  dpi = 300
+)
+
+ggsave(
+  file.path(out_dir, "deseq2_plotPCA_all_samples.pdf"),
+  plot = p_deseq2_all,
+  width = 10,
+  height = 8
+)
+
+p_deseq2_all
+```
+# Distances between samples
+
+```{r sample-distances}
+#sample_dists <- dist(t(assay_vst_batch_corrected))
+sample_dists <- dist(t(assay_vst))
+sample_dist_matrix <- as.matrix(sample_dists)
+rownames(sample_dist_matrix) <- paste(input_table$Sample, input_table$Condition, input_table$Treatment, sep = "_")
+colnames(sample_dist_matrix) <- rownames(sample_dist_matrix)
+
+ann_col <- input_table %>%
+  select(Sample, Condition, Treatment) %>%
+  column_to_rownames("Sample")
+rownames(ann_col) <- paste(input_table$Sample,input_table$Condition, input_table$Treatment, sep = "_")
+
+dist_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+png(file.path(out_dir, "sample_distance_heatmap.png"), width = 2200, height = 2000, res = 250)
+pheatmap(
+  sample_dist_matrix,
+  clustering_distance_rows = sample_dists,
+  clustering_distance_cols = sample_dists,
+  col = dist_colors,
+  annotation_col = ann_col,
+  annotation_row = ann_col,
+)
+dev.off()
+
+pheatmap(
+  sample_dist_matrix,
+  clustering_distance_rows = sample_dists,
+  clustering_distance_cols = sample_dists,
+  col = dist_colors,
+  annotation_col = ann_col,
+  annotation_row = ann_col,
+)
+```
+
+# QC summary
+
+```{r qc-summary}
+qc_summary <- star_qc %>%
+  select(Sample, Treatment, Condition, input_reads, uniquely_mapped_pct, multi_mapped_pct, unmapped_too_short_pct) %>%
+  left_join(
+    count_qc %>% select(Sample, total_assigned_counts, detected_genes_count_gt0),
+    by = "Sample"
+  ) %>%
+  arrange(Treatment, Condition, Sample)
+
+write.csv(qc_summary, file.path(out_dir, "qc_summary.csv"), row.names = FALSE)
+qc_summary
+```

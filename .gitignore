@@ -1,0 +1,33 @@
+# Local inputs and generated analyses
+/samples.csv
+/data/
+/fastq/
+/references/
+/qc_pca/
+/deseq2_within_condition/
+/deseq2_vs_WT_CTRL/
+/eisaR_gene_counts/
+/config.local.sh
+
+# Large or private sequencing artifacts
+*.bam
+*.bai
+*.sam
+*.fastq
+*.fastq.gz
+*.fq.gz
+*.cram
+*.crai
+*.rds
+*.RData
+*.sqlite
+*.h5
+*.xlsx
+*.pdf
+*.png
+*.html
+*.out
+*.err
+.DS_Store
+.Rhistory
+.Rproj.user/
