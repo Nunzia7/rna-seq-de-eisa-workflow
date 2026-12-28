@@ -5,7 +5,7 @@
 /references/
 /qc_pca/
 /deseq2_within_condition/
-/deseq2_vs_WT_CTRL/
+/deseq2_vs_condition1_control/
 /eisaR_gene_counts/
 /config.local.sh
 

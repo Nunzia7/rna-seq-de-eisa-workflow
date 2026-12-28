@@ -317,15 +317,15 @@ run_cell_line_pca <- function(cell_line_name) {
   list(pca = pca_use, percent_var = percent_var_use, data = pca_df, plot = p)
 }
 
-pca_WT <- run_cell_line_pca("WT")
-pca_RE <- run_cell_line_pca("RE")
-pca_KO <- run_cell_line_pca("KO")
-pca_MUT <- run_cell_line_pca("MUT")
+pca_condition1 <- run_cell_line_pca("condition1")
+pca_condition2 <- run_cell_line_pca("condition2")
+pca_condition3 <- run_cell_line_pca("condition3")
+pca_condition4 <- run_cell_line_pca("condition4")
 
-pca_WT$plot
-pca_RE$plot
-pca_KO$plot
-pca_MUT$plot
+pca_condition1$plot
+pca_condition2$plot
+pca_condition3$plot
+pca_condition4$plot
 
 ```
 
@@ -383,16 +383,16 @@ run_deseq2_plotpca <- function(condition) {
   list(data = pca_data, percent_var = percent_var, plot = p)
 }
 
-deseq2_pca_wt <- run_deseq2_plotpca("WT")
-deseq2_pca_ko <- run_deseq2_plotpca("KO")
-deseq2_pca_res <- run_deseq2_plotpca("RE")
-deseq2_pca_mut <- run_deseq2_plotpca("MUT")
+deseq2_pca_condition1 <- run_deseq2_plotpca("condition1")
+deseq2_pca_condition2 <- run_deseq2_plotpca("condition2")
+deseq2_pca_condition3 <- run_deseq2_plotpca("condition3")
+deseq2_pca_condition4 <- run_deseq2_plotpca("condition4")
 
 
-deseq2_pca_wt$plot
-deseq2_pca_ko$plot
-deseq2_pca_res$plot
-deseq2_pca_mut$plot
+deseq2_pca_condition1$plot
+deseq2_pca_condition2$plot
+deseq2_pca_condition3$plot
+deseq2_pca_condition4$plot
 ```
 
 ```{r pca-all-samples}

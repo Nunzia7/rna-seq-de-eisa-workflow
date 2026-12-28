@@ -5,7 +5,7 @@ This repository is a Slurm workflow for paired-end RNA-seq: STAR alignment, HTSe
 ## Layout and input
 
 - `scripts/` contains the Slurm and R/R Markdown workflows.
-- `examples/samples.csv` shows the semicolon-delimited manifest format: `Sample;Condition;Treatment`. The scripts expect `WT`, `KO`, `RE`, `MUT` crossed with `CTRL`, `DM1`, with three replicates per group. Edit contrast definitions in the R scripts for another design.
+- `examples/samples.csv` shows the semicolon-delimited manifest format: `Sample;Condition;Treatment`. The scripts expect `condition1`, `condition2`, `condition3`, `condition4` crossed with `control`, `treatment`, with three replicates per group. Edit contrast definitions in the R scripts for another design.
 - Place real `samples.csv` in the repository root and keep input FASTQ folders outside the repository. Generated alignment files go to `data/<Sample>/`.
 - Use the same genome build and GTF for STAR, HTSeq, and eisaR. The STAR index and real inputs are not included.
 
@@ -15,12 +15,12 @@ This repository is a Slurm workflow for paired-end RNA-seq: STAR alignment, HTSe
 | --- | --- |
 | `scripts/build_star_index.sbatch` | Builds a STAR genome index from `GENOME_FASTA` and `GTF_FILE` in the new `STAR_INDEX_DIR`. Run once per reference setup; set `STAR_SJDB_OVERHANG` to read length minus one. |
 | `scripts/align_and_count.sbatch` | Merges FASTQ lanes for each selected sample, aligns paired reads with STAR, sorts and indexes the BAM, then counts genes with HTSeq. Writes to `data/<Sample>/`; requires `FASTQ_DIR`, `SAMPLE_GLOB`, `STAR_INDEX_DIR`, `GTF_FILE`, and `HTSEQ_STRANDED`. |
-| `scripts/run_analysis.sbatch` | Slurm launcher for QC or either DESeq2 script. Select the analysis with `ANALYSIS_STEP=qc`, `deseq2_within`, or `deseq2_vs_wt`. |
+| `scripts/run_analysis.sbatch` | Slurm launcher for QC or either DESeq2 script. Select the analysis with `ANALYSIS_STEP=qc`, `deseq2_within`, or `deseq2_vs_reference`. |
 | `scripts/qc_pca.Rmd` | Imports HTSeq counts and STAR logs, calculates sample QC and normalized counts, and creates PCA plots. Writes the rendered report and files in `qc_pca/`. |
-| `scripts/deseq2_within_condition.R` | Tests DM1 versus CTRL separately within WT, KO, RE, and MUT using DESeq2. Writes result tables and plots in `deseq2_within_condition/`. |
-| `scripts/deseq2_vs_wt_ctrl.R` | Tests each of the six KO, RE, and MUT groups against WT_CTRL using pairwise DESeq2 models. Writes result tables and plots in `deseq2_vs_WT_CTRL/`. |
+| `scripts/deseq2_within_condition.R` | Tests treatment versus control separately within condition1, condition2, condition3, and condition4 using DESeq2. Writes result tables and plots in `deseq2_within_condition/`. |
+| `scripts/deseq2_vs_reference.R` | Tests the six condition2, condition3, and condition4 groups against condition1_control using pairwise DESeq2 models. Writes result tables and plots in `deseq2_vs_condition1_control/`. |
 | `scripts/eisar_gene_counts.sbatch` | Checks eisaR dependencies, sets its thread count, and launches `eisar_gene_counts.R` with the project directory and GTF. |
-| `scripts/eisar_gene_counts.R` | Counts exons and gene bodies from existing paired-end BAMs, derives intron counts, and runs ten eisaR contrasts: four DM1 versus CTRL and six versus WT_CTRL. Writes counts, parameters, and results in a new `eisaR_gene_counts/` directory. |
+| `scripts/eisar_gene_counts.R` | Counts exons and gene bodies from existing paired-end BAMs, derives intron counts, and runs ten eisaR contrasts: four treatment versus control and six versus condition1_control. Writes counts, parameters, and results in a new `eisaR_gene_counts/` directory. |
 
 `config.example.sh` documents the required paths and settings; copy it to the ignored `config.local.sh` before running. `examples/samples.csv` shows the required metadata columns and group labels.
 
@@ -37,7 +37,7 @@ sbatch scripts/build_star_index.sbatch  # Skip if STAR_INDEX_DIR already exists.
 sbatch scripts/align_and_count.sbatch
 sbatch --export=ALL,ANALYSIS_STEP=qc scripts/run_analysis.sbatch
 sbatch --export=ALL,ANALYSIS_STEP=deseq2_within scripts/run_analysis.sbatch
-sbatch --export=ALL,ANALYSIS_STEP=deseq2_vs_wt scripts/run_analysis.sbatch
+sbatch --export=ALL,ANALYSIS_STEP=deseq2_vs_reference scripts/run_analysis.sbatch
 sbatch scripts/eisar_gene_counts.sbatch
 ```
 
@@ -45,7 +45,7 @@ Submit each dependent step after the preceding job finishes successfully. `SAMPL
 
 ## Analysis choices
 
-The DESeq2 scripts run DM1 versus CTRL within each condition and six groups versus WT_CTRL. These pairwise tests do not test a condition-by-treatment interaction. Enrichr calls are disabled by default because enabling them transmits gene lists externally.
+The DESeq2 scripts run treatment versus control within each condition and six groups versus condition1_control. These pairwise tests do not test a condition-by-treatment interaction. Enrichr calls are disabled by default because enabling them transmits gene lists externally.
 
 All QC and DESeq2 count matrices exclude HTSeq diagnostic rows beginning with `__`, which are not gene counts.
 

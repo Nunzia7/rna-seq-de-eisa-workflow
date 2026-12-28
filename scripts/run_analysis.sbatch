@@ -7,7 +7,7 @@
 #SBATCH --error=analysis_%j.err
 
 set -euo pipefail
-: "${ANALYSIS_STEP:?Set ANALYSIS_STEP to qc, deseq2_within, or deseq2_vs_wt}"
+: "${ANALYSIS_STEP:?Set ANALYSIS_STEP to qc, deseq2_within, or deseq2_vs_reference}"
 project_dir=${RNASEQ_PROJECT_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}
 export RNASEQ_PROJECT_DIR="$project_dir"
 cd "$project_dir"
@@ -16,6 +16,6 @@ cd "$project_dir"
 case "$ANALYSIS_STEP" in
   qc) Rscript -e 'rmarkdown::render("scripts/qc_pca.Rmd")' ;;
   deseq2_within) Rscript scripts/deseq2_within_condition.R ;;
-  deseq2_vs_wt) Rscript scripts/deseq2_vs_wt_ctrl.R ;;
+  deseq2_vs_reference) Rscript scripts/deseq2_vs_reference.R ;;
   *) echo "Unknown ANALYSIS_STEP: $ANALYSIS_STEP" >&2; exit 1 ;;
 esac

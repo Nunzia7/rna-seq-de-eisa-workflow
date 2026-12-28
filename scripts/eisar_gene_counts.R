@@ -3,7 +3,7 @@
 # EISA on paired-end BAMs with gene-level exon and gene-body counts.
 # Existing STAR BAMs are counted with GenomicAlignments instead of QuasR qCount.
 # This counts paired fragments once per gene; no realignment is done.
-# Usage: Rscript scripts/eisar_gene_counts.R PROJECT_DIR HG38_GTF
+# Usage: Rscript scripts/eisar_gene_counts.R PROJECT_DIR ANNOTATION_GTF
 
 suppressPackageStartupMessages({
   library(eisaR)
@@ -16,7 +16,7 @@ suppressPackageStartupMessages({
 })
 
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) != 2L) stop("Expected PROJECT_DIR and HG38_GTF")
+if (length(args) != 2L) stop("Expected PROJECT_DIR and ANNOTATION_GTF")
 project_dir <- normalizePath(args[[1]], mustWork = TRUE)
 gtf_file <- normalizePath(args[[2]], mustWork = TRUE)
 out_dir <- file.path(project_dir, "eisaR_gene_counts")
@@ -37,8 +37,8 @@ samples[required] <- lapply(samples[required], function(x) trimws(as.character(x
 if (anyNA(samples[required]) || any(samples[required] == "") ||
     anyDuplicated(samples$Sample)) stop("Invalid or duplicated sample metadata")
 samples$Group <- paste(samples$Condition, samples$Treatment, sep = "_")
-expected_groups <- as.vector(outer(c("WT", "KO", "RE", "MUT"),
-                                   c("CTRL", "DM1"), paste, sep = "_"))
+expected_groups <- as.vector(outer(c("condition1", "condition2", "condition3", "condition4"),
+                                   c("control", "treatment"), paste, sep = "_"))
 if (!setequal(samples$Group, expected_groups) ||
     any(table(samples$Group) != 3L)) stop("Expected eight groups of three samples")
 samples$bam_file <- file.path(data_dir, samples$Sample,
@@ -49,10 +49,10 @@ if (any(!file.exists(samples$bam_file)) || any(!file.exists(samples$bai_file))) 
 }
 
 contrasts <- data.frame(
-  Family = c(rep("DM1_vs_CTRL_within_condition", 4L), rep("six_vs_WT_CTRL", 6L)),
-  Target = c(paste0(c("WT", "KO", "RE", "MUT"), "_DM1"),
-             "KO_CTRL", "KO_DM1", "RE_CTRL", "RE_DM1", "MUT_CTRL", "MUT_DM1"),
-  Reference = c(paste0(c("WT", "KO", "RE", "MUT"), "_CTRL"), rep("WT_CTRL", 6L))
+  Family = c(rep("treatment_vs_control_within_condition", 4L), rep("six_vs_condition1_control", 6L)),
+  Target = c(paste0(c("condition1", "condition2", "condition3", "condition4"), "_treatment"),
+             "condition2_control", "condition2_treatment", "condition3_control", "condition3_treatment", "condition4_control", "condition4_treatment"),
+  Reference = c(paste0(c("condition1", "condition2", "condition3", "condition4"), "_control"), rep("condition1_control", 6L))
 )
 contrasts$Contrast <- paste(contrasts$Target, "vs", contrasts$Reference, sep = "_")
 

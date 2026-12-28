@@ -1,6 +1,6 @@
 #!/usr/bin/env Rscript
 
-# Compare DM1 with CTRL separately within each condition. This script uses
+# Compare treatment with control separately within each condition. This script uses
 # ~ Treatment in each subset; it does not test a condition-by-treatment interaction.
 
 suppressPackageStartupMessages({
@@ -179,12 +179,12 @@ make_top_gene_heatmap <- function(vsd, res_df, contrast_label, treatment_conditi
     return(invisible(NULL))
   }
 
-  samples_keep <- colData(vsd)$Treatment %in% c("CTRL", treatment_condition)
+  samples_keep <- colData(vsd)$Treatment %in% c("control", treatment_condition)
 
   if (sum(samples_keep) < 2) {
     warning(
       "Skipping heatmap for ", contrast_label,
-      ": fewer than two samples found for conditions CTRL and ", treatment_condition, "."
+      ": fewer than two samples found for conditions control and ", treatment_condition, "."
     )
     return(invisible(NULL))
   }
@@ -192,7 +192,7 @@ make_top_gene_heatmap <- function(vsd, res_df, contrast_label, treatment_conditi
   sample_order <- order(
     factor(
       colData(vsd)$Treatment[samples_keep],
-      levels = c("CTRL", treatment_condition)
+      levels = c("control", treatment_condition)
     ),
     colnames(vsd)[samples_keep]
   )
@@ -264,11 +264,11 @@ make_complexheatmap_clusters <- function(
     return(invisible(NULL))
   }
 
-  samples_keep <- colData(vsd)$Treatment %in% c("CTRL", treatment_condition)
+  samples_keep <- colData(vsd)$Treatment %in% c("control", treatment_condition)
   if (sum(samples_keep) < 2) {
     warning(
       "Skipping ComplexHeatmap for ", contrast_label,
-      ": fewer than two samples found for conditions CTRL and ", treatment_condition, "."
+      ": fewer than two samples found for conditions control and ", treatment_condition, "."
     )
     return(invisible(NULL))
   }
@@ -276,7 +276,7 @@ make_complexheatmap_clusters <- function(
   sample_order <- order(
     factor(
       colData(vsd)$Treatment[samples_keep],
-      levels = c("CTRL", treatment_condition)
+      levels = c("control", treatment_condition)
     ),
     colnames(vsd)[samples_keep]
   )
@@ -289,7 +289,7 @@ make_complexheatmap_clusters <- function(
   annotation_col <- as.data.frame(colData(vsd)[samples_keep, c("Treatment"), drop = FALSE])
   annotation_col <- annotation_col[sample_order, , drop = FALSE]
 
-  condition_colors <- c( "CTRL" = "#1f78b4", "DM1" = "#e31a1c")
+  condition_colors <- c( "control" = "#1f78b4", "treatment" = "#e31a1c")
   #batch_colors <- setNames(
   #  brewer.pal(max(3, nlevels(droplevels(annotation_col$Batch))), "Set2")[seq_len(nlevels(droplevels(annotation_col$Batch)))],
   #  levels(droplevels(annotation_col$Batch))
@@ -315,7 +315,7 @@ make_complexheatmap_clusters <- function(
     show_column_names = TRUE,
     column_split = factor(
       annotation_col$Treatment,
-      levels = c("CTRL", treatment_condition)
+      levels = c("control", treatment_condition)
     ),
     column_title = paste0(contrast_label, " - ", gene_selection_label),
     use_raster = FALSE
@@ -447,7 +447,7 @@ make_complexheatmap_clusters <- function(
         show_column_names = TRUE,
         column_split = factor(
           annotation_col$Treatment,
-          levels = c("CTRL", treatment_condition)
+          levels = c("control", treatment_condition)
         ),
         column_title = paste0(contrast_label, " - ", gene_selection_label, " annotated"),
         use_raster = FALSE
@@ -515,8 +515,6 @@ run_cell_line_deseq2 <- function(condition, analysis_name, use_batch_correction)
   count_matrix_use <- count_matrix[, samples_use, drop = FALSE]
 
   rownames(sample_table) <- sample_table$Sample
-  #sample_table$Condition <- relevel(factor(sample_table$Condition), ref = "CTRL")
-
   if (!identical(colnames(count_matrix_use), rownames(sample_table))) {
     stop("Sample order mismatch between count matrix and sample table for ", condition)
   }
@@ -567,13 +565,13 @@ run_cell_line_deseq2 <- function(condition, analysis_name, use_batch_correction)
   )
 
   contrast_summary <- tibble()
-  contrast_conditions <- c("DM1")
+  contrast_conditions <- c("treatment")
 
   for (condition_name in contrast_conditions) {
-    contrast_label <- paste0(condition_name, "_vs_CTRL")
+    contrast_label <- paste0(condition_name, "_vs_control")
     message("  Contrast: ", contrast_label)
 
-    res <- results(dds, contrast = c("Treatment", condition_name, "CTRL"))
+    res <- results(dds, contrast = c("Treatment", condition_name, "control"))
     res_df <- as.data.frame(res) %>%
       rownames_to_column("gene") %>%
       arrange(padj, pvalue)
@@ -589,13 +587,13 @@ run_cell_line_deseq2 <- function(condition, analysis_name, use_batch_correction)
 
     make_ma_plot(
       res,
-      title = paste0(condition, " - ", condition_name, " vs CTRL [", analysis_name, "]"),
+      title = paste0(condition, " - ", condition_name, " vs control [", analysis_name, "]"),
       output_file = file.path(cell_line_out_dir, paste0("MAplot_", analysis_name, "_", condition, "_", contrast_label, ".pdf"))
     )
 
     make_volcano_plot(
       res_df,
-      title = paste0(condition, " - ", condition_name, " vs CTRL [", analysis_name, "]"),
+      title = paste0(condition, " - ", condition_name, " vs control [", analysis_name, "]"),
       output_file = file.path(cell_line_out_dir, paste0("volcano_", analysis_name, "_", condition, "_", contrast_label, ".pdf"))
     )
 
@@ -630,7 +628,7 @@ run_cell_line_deseq2 <- function(condition, analysis_name, use_batch_correction)
         Batch_correction = use_batch_correction,
         Design = deparse(design_formula),
         Contrast = contrast_label,
-        Reference = "ct",
+        Reference = "control",
         Treatment = condition_name,
         genes_tested = nrow(res_df),
         significant_padj_0_05 = nrow(sig_df),
@@ -661,12 +659,12 @@ results_by_analysis <- lapply(seq_len(nrow(analysis_configs)), function(i) {
   use_batch_correction <- analysis_configs$use_batch_correction[[i]]
 
   results_by_cell_line <- lapply(
-    c("WT", "MUT","KO","RE"),
+    c("condition1", "condition2", "condition3", "condition4"),
     run_cell_line_deseq2,
     analysis_name = analysis_name,
     use_batch_correction = use_batch_correction
   )
-  names(results_by_cell_line) <- c("WT", "MUT", "KO", "RE")
+  names(results_by_cell_line) <- c("condition1", "condition2", "condition3", "condition4")
 
   all_summaries_analysis <- bind_rows(lapply(results_by_cell_line, `[[`, "summary"))
   write.csv(

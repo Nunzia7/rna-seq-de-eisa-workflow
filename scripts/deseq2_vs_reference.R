@@ -1,6 +1,6 @@
 #!/usr/bin/env Rscript
 
-# Compare each non-reference group with WT_CTRL using pairwise ~ Group models.
+# Compare each non-reference group with condition1_control using pairwise ~ Group models.
 
 suppressPackageStartupMessages({
   library(DESeq2)
@@ -25,7 +25,7 @@ n_top_complexheatmap <- 500
 n_gene_clusters <- 2
 
 if (run_enrichr && !requireNamespace("enrichR", quietly = TRUE)) {
-  stop("Installa enrichR oppure imposta run_enrichr <- FALSE.")
+  stop("Install enrichR or set run_enrichr <- FALSE.")
 }
 
 project_dir <- normalizePath(Sys.getenv("RNASEQ_PROJECT_DIR", unset = "."), mustWork = TRUE)
@@ -33,7 +33,7 @@ if (!file.exists(file.path(project_dir, "samples.csv"))) stop("Missing samples.c
 
 out_dir <- file.path(
   project_dir,
-  "deseq2_vs_WT_CTRL"
+  "deseq2_vs_condition1_control"
 )
 
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -62,7 +62,7 @@ colnames(input_table) <- sub(
 required_columns <- c("Sample", "Condition", "Treatment")
 
 if (!all(required_columns %in% colnames(input_table))) {
-  stop("Input table: servono Sample, Condition e Treatment.")
+  stop("Input table requires Sample, Condition, and Treatment.")
 }
 
 input_table <- input_table %>%
@@ -94,12 +94,12 @@ if (anyDuplicated(input_table$Sample)) {
 
 contrasts_to_run <- tibble::tribble(
   ~Target,     ~Reference,
-  "KO_CTRL",   "WT_CTRL",
-  "KO_DM1",    "WT_CTRL",
-  "RE_CTRL",   "WT_CTRL",
-  "RE_DM1",    "WT_CTRL",
-  "MUT_CTRL",  "WT_CTRL",
-  "MUT_DM1",   "WT_CTRL"
+  "condition2_control",   "condition1_control",
+  "condition2_treatment",    "condition1_control",
+  "condition3_control",   "condition1_control",
+  "condition3_treatment",    "condition1_control",
+  "condition4_control",  "condition1_control",
+  "condition4_treatment",   "condition1_control"
 ) %>%
   mutate(Contrast = paste0(Target, "_vs_", Reference))
 
@@ -189,7 +189,7 @@ read_count_file <- function(sample_id) {
   dat
 }
 
-# WT_DM1 is not used in these six contrasts.
+# condition1_treatment is not used in these six contrasts.
 samples_to_read <- input_table %>%
   filter(Group %in% required_groups) %>%
   pull(Sample)
@@ -589,14 +589,14 @@ make_complexheatmap_clusters <- function(
     df = hm$annotation[, c("Condition", "Treatment"), drop = FALSE],
     col = list(
       Condition = c(
-        "WT"  = "#66C2A5",
-        "KO"  = "#FC8D62",
-        "RE"  = "#8DA0CB",
-        "MUT" = "#E78AC3"
+        "condition1"  = "#66C2A5",
+        "condition2"  = "#FC8D62",
+        "condition3"  = "#8DA0CB",
+        "condition4" = "#E78AC3"
       ),
       Treatment = c(
-        "CTRL" = "#377EB8",
-        "DM1"  = "#E41A1C"
+        "control" = "#377EB8",
+        "treatment"  = "#E41A1C"
       )
     )
   )
@@ -789,7 +789,7 @@ make_complexheatmap_clusters <- function(
 
 run_pairwise_deseq2 <- function(
     target_group,
-    reference_group = "WT_CTRL"
+    reference_group = "condition1_control"
 ) {
   contrast_label <- paste0(target_group, "_vs_", reference_group)
 
